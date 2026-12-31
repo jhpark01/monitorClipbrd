@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>QR → Telegram Receiver</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --border: #334155;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --ok: #22c55e;
+    --err: #ef4444;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 14px;
+    max-width: 520px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  header h1 { font-size: 17px; }
+  .pill {
+    font-size: 11px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: var(--panel);
+    color: var(--muted);
+    border: 1px solid var(--border);
+  }
+  .pill.ok { color: #86efac; border-color: #166534; background: #052e16; }
+  .cam-wrap {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    background: #000;
+    border-radius: 14px;
+    overflow: hidden;
+    border: 2px solid var(--border);
+  }
+  video { width: 100%; height: 100%; object-fit: cover; }
+  .reticle {
+    position: absolute;
+    inset: 14%;
+    border: 2px dashed rgba(56, 189, 248, 0.7);
+    border-radius: 12px;
+    pointer-events: none;
+  }
+  .progress {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px 12px;
+    font-size: 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .bar { height: 8px; background: #0f172a; border-radius: 999px; overflow: hidden; }
+  .bar-fill { height: 100%; width: 0%; background: var(--accent); transition: width .1s; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .card h2 { font-size: 13px; color: var(--muted); font-weight: 600; }
+  textarea, input[type="text"], input[type="password"] {
+    width: 100%;
+    padding: 9px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+  }
+  textarea { min-height: 90px; resize: vertical; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  button {
+    flex: 1;
+    padding: 11px 12px;
+    border-radius: 9px;
+    border: none;
+    background: #0284c7;
+    color: #fff;
+    font-weight: 600;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  button.secondary { background: #334155; }
+  button.ok { background: #15803d; }
+  label.toggle {
+    font-size: 13px;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .log {
+    font-size: 12px;
+    color: var(--muted);
+    min-height: 18px;
+  }
+  .log.ok { color: #86efac; }
+  .log.err { color: #fca5a5; }
+  details summary {
+    cursor: pointer;
+    font-size: 13px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+</style>
+</head>
+<body>
+  <header>
+    <h1>QR → Telegram</h1>
+    <span id="camState" class="pill">대기 중</span>
+  </header>
+
+  <div class="cam-wrap">
+    <video id="video" playsinline muted></video>
+    <div class="reticle"></div>
+  </div>
+  <canvas id="grab" hidden></canvas>
+
+  <div class="progress">
+    <div class="row" style="justify-content: space-between;">
+      <span id="scanStatus">카메라 시작 버튼을 눌러 QR을 비추세요.</span>
+      <span id="chunkCount">0 / 0</span>
+    </div>
+    <div class="bar"><div id="barFill" class="bar-fill"></div></div>
+  </div>
+
+  <div class="row">
+    <button id="startBtn" type="button">카메라 시작</button>
+    <button id="photoBtn" class="secondary" type="button">사진으로 스캔</button>
+    <button id="resetBtn" class="secondary" type="button">초기화</button>
+  </div>
+  <input id="photoInput" type="file" accept="image/*" capture="environment" hidden>
+
+  <div class="card">
+    <h2>수신된 텍스트</h2>
+    <textarea id="output" placeholder="QR 스캔 완료 시 여기에 표시됩니다."></textarea>
+    <div class="row">
+      <button id="sendTgBtn" class="ok" type="button">텔레그램 전송</button>
+      <button id="copyBtn" class="secondary" type="button">복사</button>
+    </div>
+    <label class="toggle">
+      <input id="autoSend" type="checkbox" checked>
+      스캔 완료 시 텔레그램으로 자동 전송
+    </label>
+    <div id="tgLog" class="log"></div>
+  </div>
+
+  <div class="card">
+    <details id="settingsBox" open>
+      <summary>텔레그램 설정 (기기에만 저장)</summary>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px;">
+        <input id="botToken" type="password" placeholder="Bot Token (예: 123456:ABC-DEF...)">
+        <input id="chatId" type="text" placeholder="Chat ID (예: 987654321)">
+        <button id="saveBtn" class="secondary" type="button">설정 저장</button>
+      </div>
+    </details>
+  </div>
+
+<!-- iOS Safari 등 BarcodeDetector 미지원 브라우저용 폴백 -->
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js" defer></script>
+<script>
+const video = document.getElementById("video");
+const grab = document.getElementById("grab");
+const gctx = grab.getContext("2d", { willReadFrequently: true });
+const camState = document.getElementById("camState");
+const scanStatus = document.getElementById("scanStatus");
+const chunkCount = document.getElementById("chunkCount");
+const barFill = document.getElementById("barFill");
+const outputEl = document.getElementById("output");
+const tgLog = document.getElementById("tgLog");
+const botTokenEl = document.getElementById("botToken");
+const chatIdEl = document.getElementById("chatId");
+const autoSendEl = document.getElementById("autoSend");
+const settingsBox = document.getElementById("settingsBox");
+
+const LS_KEY = "qr_tg_config_v1";
+let stream = null;
+let scanning = false;
+let detector = null;
+let activeId = null;
+let expectedTotal = 0;
+let chunks = new Map();
+let lastCompletedId = null;
+
+function loadConfig() {
+  try {
+    const cfg = JSON.parse(localStorage.getItem(LS_KEY) || "{}");
+    botTokenEl.value = cfg.token || "";
+    chatIdEl.value = cfg.chatId || "";
+    autoSendEl.checked = cfg.autoSend !== false;
+    if (cfg.token && cfg.chatId) settingsBox.open = false;
+  } catch {}
+}
+function saveConfig() {
+  localStorage.setItem(LS_KEY, JSON.stringify({
+    token: botTokenEl.value.trim(),
+    chatId: chatIdEl.value.trim(),
+    autoSend: autoSendEl.checked,
+  }));
+  setLog("설정이 저장되었습니다.", "ok");
+}
+function setLog(msg, cls = "") {
+  tgLog.textContent = msg;
+  tgLog.className = `log ${cls}`;
+}
+
+function base64ToUtf8(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+function resetBuffer() {
+  activeId = null;
+  expectedTotal = 0;
+  chunks.clear();
+  chunkCount.textContent = "0 / 0";
+  barFill.style.width = "0%";
+}
+
+async function sendToTelegram(text) {
+  const token = botTokenEl.value.trim();
+  const chatId = chatIdEl.value.trim();
+  if (!token || !chatId) {
+    setLog("텔레그램 Bot Token과 Chat ID를 먼저 입력하세요.", "err");
+    settingsBox.open = true;
+    return;
+  }
+  if (!text) return;
+  setLog("텔레그램 전송 중...");
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, text }),
+    });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.description || "전송 실패");
+    setLog(`전송 완료 (${new Date().toLocaleTimeString("ko-KR")})`, "ok");
+  } catch (err) {
+    setLog(`전송 오류: ${err.message}`, "err");
+  }
+}
+
+function handleQR(raw) {
+  if (!raw) return;
+  // Protocol: QRT|<id>|<index>/<total>|<base64_chunk>
+  const m = raw.match(/^QRT\|([0-9a-f]+)\|(\d+)\/(\d+)\|(.*)$/s);
+  if (!m) {
+    // Plain QR fallback
+    if (outputEl.value !== raw) {
+      outputEl.value = raw;
+      scanStatus.textContent = "일반 QR 수신 완료";
+      if (navigator.vibrate) navigator.vibrate(60);
+      if (autoSendEl.checked) sendToTelegram(raw);
+    }
+    return;
+  }
+
+  const [, id, idxStr, totalStr, payload] = m;
+  const idx = Number(idxStr);
+  const total = Number(totalStr);
+
+  if (id === lastCompletedId) return;
+
+  if (id !== activeId) {
+    resetBuffer();
+    activeId = id;
+    expectedTotal = total;
+  }
+  if (!chunks.has(idx)) {
+    chunks.set(idx, payload);
+    const pct = Math.round((chunks.size / expectedTotal) * 100);
+    chunkCount.textContent = `${chunks.size} / ${expectedTotal}`;
+    barFill.style.width = `${pct}%`;
+    scanStatus.textContent = `수신 중 (${id}) ${pct}%`;
+  }
+
+  if (chunks.size === expectedTotal) {
+    let joined = "";
+    for (let i = 1; i <= expectedTotal; i++) joined += chunks.get(i) || "";
+    try {
+      const decoded = base64ToUtf8(joined);
+      lastCompletedId = id;
+      outputEl.value = decoded;
+      scanStatus.textContent = `수신 완료 (${decoded.length}자)`;
+      if (navigator.vibrate) navigator.vibrate([60, 40, 60]);
+      if (autoSendEl.checked) sendToTelegram(decoded);
+    } catch (e) {
+      scanStatus.textContent = "디코딩 오류: 다시 스캔하세요.";
+    }
+  }
+}
+
+async function scanLoop() {
+  if (!scanning) return;
+  if (video.readyState >= 2) {
+    try {
+      if (detector) {
+        const codes = await detector.detect(video);
+        if (codes.length) handleQR(codes[0].rawValue);
+      } else if (window.jsQR) {
+        const w = Math.min(video.videoWidth, 640);
+        const h = Math.round((video.videoHeight / video.videoWidth) * w);
+        grab.width = w;
+        grab.height = h;
+        gctx.drawImage(video, 0, 0, w, h);
+        const img = gctx.getImageData(0, 0, w, h);
+        const code = window.jsQR(img.data, w, h, { inversionAttempts: "dontInvert" });
+        if (code) handleQR(code.data);
+      }
+    } catch {}
+  }
+  requestAnimationFrame(scanLoop);
+}
+
+async function startCamera() {
+  if (stream) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    scanStatus.textContent = "카메라 API 불가: HTTPS 환경에서 열어주세요.";
+    return;
+  }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 } },
+      audio: false,
+    });
+    video.srcObject = stream;
+    await video.play();
+    if ("BarcodeDetector" in window) {
+      detector = new BarcodeDetector({ formats: ["qr_code"] });
+    }
+    scanning = true;
+    camState.textContent = detector ? "스캔 중 (Native)" : "스캔 중 (jsQR)";
+    camState.classList.add("ok");
+    scanStatus.textContent = "PC 화면의 QR 코드를 사각형 안에 맞추세요.";
+    scanLoop();
+  } catch (err) {
+    if (location.protocol !== "https:" && location.hostname !== "localhost") {
+      scanStatus.textContent = "HTTPS 주소로 접속해야 카메라를 쓸 수 있습니다. (또는 '사진으로 스캔' 사용)";
+    } else if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
+      scanStatus.textContent = "카메라 권한이 거부되었습니다. 주소창 자물쇠/설정에서 카메라를 '허용'으로 바꾸거나 '사진으로 스캔'을 쓰세요.";
+    } else if (err.name === "NotFoundError") {
+      scanStatus.textContent = "사용 가능한 카메라를 찾을 수 없습니다.";
+    } else {
+      scanStatus.textContent = `카메라 오류: ${err.message}`;
+    }
+  }
+}
+
+async function scanPhoto(file) {
+  if (!file) return;
+  const img = new Image();
+  const url = URL.createObjectURL(file);
+  img.onload = async () => {
+    try {
+      let raw = null;
+      if ("BarcodeDetector" in window) {
+        const det = detector || new BarcodeDetector({ formats: ["qr_code"] });
+        const codes = await det.detect(img);
+        if (codes.length) raw = codes[0].rawValue;
+      }
+      if (!raw && window.jsQR) {
+        const maxSide = 1280;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        grab.width = Math.round(img.width * scale);
+        grab.height = Math.round(img.height * scale);
+        gctx.drawImage(img, 0, 0, grab.width, grab.height);
+        const data = gctx.getImageData(0, 0, grab.width, grab.height);
+        const code = window.jsQR(data.data, grab.width, grab.height);
+        if (code) raw = code.data;
+      }
+      if (raw) handleQR(raw);
+      else scanStatus.textContent = "사진에서 QR 코드를 찾지 못했습니다. 가까이 선명하게 다시 찍어주세요.";
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  };
+  img.src = url;
+}
+
+document.getElementById("startBtn").addEventListener("click", startCamera);
+document.getElementById("photoBtn").addEventListener("click", () => {
+  document.getElementById("photoInput").click();
+});
+document.getElementById("photoInput").addEventListener("change", (e) => {
+  scanPhoto(e.target.files[0]);
+  e.target.value = "";
+});
+document.getElementById("resetBtn").addEventListener("click", () => {
+  lastCompletedId = null;
+  resetBuffer();
+  outputEl.value = "";
+  scanStatus.textContent = "초기화됨. 다시 스캔하세요.";
+});
+document.getElementById("saveBtn").addEventListener("click", saveConfig);
+autoSendEl.addEventListener("change", saveConfig);
+document.getElementById("sendTgBtn").addEventListener("click", () => sendToTelegram(outputEl.value));
+document.getElementById("copyBtn").addEventListener("click", async () => {
+  await navigator.clipboard.writeText(outputEl.value);
+  setLog("클립보드에 복사됨.", "ok");
+});
+
+loadConfig();
+</script>
+</body>
+</html>
