@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Offline Memo → QR Sender</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --border: #334155;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent-dark: #0284c7;
+    --bubble: #1d4ed8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Malgun Gothic", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: grid;
+    grid-template-columns: 1fr 460px;
+    overflow: hidden;
+  }
+  @media (max-width: 900px) {
+    body { grid-template-columns: 1fr; grid-template-rows: 1fr auto; height: auto; min-height: 100vh; overflow: auto; }
+  }
+  .chat-pane {
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--border);
+    height: 100vh;
+  }
+  header {
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  header h1 { font-size: 16px; font-weight: 600; }
+  .badge {
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: #064e3b;
+    color: #6ee7b7;
+    font-weight: 600;
+  }
+  #history {
+    flex: 1;
+    overflow-y: auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .empty {
+    color: var(--muted);
+    font-size: 13px;
+    margin: auto;
+    text-align: center;
+    line-height: 1.6;
+  }
+  .msg {
+    align-self: flex-end;
+    max-width: 82%;
+    background: var(--bubble);
+    color: #fff;
+    padding: 10px 14px;
+    border-radius: 14px 14px 4px 14px;
+    cursor: pointer;
+    border: 2px solid transparent;
+    transition: border-color .15s;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  .msg.active { border-color: var(--accent); }
+  .msg-meta {
+    margin-top: 6px;
+    font-size: 11px;
+    opacity: 0.78;
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .composer {
+    padding: 12px 16px;
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+    display: flex;
+    gap: 10px;
+    align-items: flex-end;
+  }
+  #input {
+    flex: 1;
+    min-height: 52px;
+    max-height: 180px;
+    resize: vertical;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+    font-size: 14px;
+    line-height: 1.45;
+    outline: none;
+  }
+  #input:focus { border-color: var(--accent); }
+  button {
+    background: var(--accent-dark);
+    color: #fff;
+    border: none;
+    border-radius: 10px;
+    padding: 10px 16px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button:hover { background: var(--accent); color: #0f172a; }
+  button.secondary {
+    background: #334155;
+    color: var(--text);
+    padding: 6px 12px;
+    font-size: 12px;
+  }
+  button.secondary:hover { background: #475569; color: #fff; }
+  .qr-pane {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    gap: 14px;
+    background: #0b1120;
+  }
+  .qr-box {
+    background: #ffffff;
+    padding: 18px;
+    border-radius: 16px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #qrCanvas { display: block; width: 340px; height: 340px; image-rendering: pixelated; }
+  .status {
+    text-align: center;
+    font-size: 13px;
+    color: var(--muted);
+    min-height: 20px;
+  }
+  .status strong { color: var(--accent); }
+  .progress-bar {
+    width: 340px;
+    height: 6px;
+    background: var(--panel);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--accent);
+    transition: width .08s linear;
+  }
+  .controls {
+    width: 340px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .ctrl-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .ctrl-row input[type="range"] { flex: 1; }
+  .ctrl-actions { display: flex; gap: 6px; }
+</style>
+</head>
+<body>
+  <section class="chat-pane">
+    <header>
+      <h1>Offline Memo → QR Sender</h1>
+      <span class="badge">OFFLINE · 0 DEPS</span>
+    </header>
+    <div id="history">
+      <div class="empty">
+        아래 입력창에 메모를 입력하고 <b>Enter</b>를 누르면<br>
+        오른쪽에 QR 코드가 즉시 생성됩니다.<br><br>
+        • 줄바꿈: <b>Shift + Enter</b><br>
+        • 긴 텍스트: 자동으로 분할 애니메이션 QR 재생<br>
+        • 이전 메시지 클릭: 해당 QR 다시 표시
+      </div>
+    </div>
+    <div class="composer">
+      <textarea id="input" placeholder="전송할 메모를 입력하세요... (Enter 전송, Shift+Enter 줄바꿈)"></textarea>
+      <button id="sendBtn" type="button">QR 전송</button>
+    </div>
+  </section>
+
+  <aside class="qr-pane">
+    <div class="qr-box">
+      <canvas id="qrCanvas" width="340" height="340"></canvas>
+    </div>
+    <div class="progress-bar"><div id="progressFill" class="progress-fill"></div></div>
+    <div id="status" class="status">메시지를 입력하면 QR 코드가 표시됩니다.</div>
+
+    <div class="controls">
+      <div class="ctrl-row">
+        <label for="fps">속도 (FPS)</label>
+        <input id="fps" type="range" min="1" max="10" value="4">
+        <span id="fpsVal">4</span>
+      </div>
+      <div class="ctrl-row">
+        <label for="chunkSize">청크 크기 (B)</label>
+        <input id="chunkSize" type="range" min="80" max="260" step="20" value="180">
+        <span id="chunkVal">180</span>
+      </div>
+      <div class="ctrl-row">
+        <span>제어</span>
+        <div class="ctrl-actions">
+          <button id="prevBtn" class="secondary" type="button">◀</button>
+          <button id="toggleBtn" class="secondary" type="button">일시정지</button>
+          <button id="nextBtn" class="secondary" type="button">▶</button>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+<script>
+/* =========================================================
+ * Minimal pure-JS QR Code Encoder (ISO/IEC 18004)
+ * Byte mode, EC Level M, Versions 1..15 (up to 415 bytes)
+ * Zero external dependencies — works 100% offline.
+ * ========================================================= */
+const QR = (() => {
+  const EXP = new Uint8Array(512);
+  const LOG = new Uint8Array(256);
+  for (let i = 0, x = 1; i < 255; i++) {
+    EXP[i] = x;
+    EXP[i + 255] = x;
+    LOG[x] = i;
+    x <<= 1;
+    if (x & 0x100) x ^= 0x11d;
+  }
+  const gfMul = (a, b) => (a === 0 || b === 0) ? 0 : EXP[LOG[a] + LOG[b]];
+
+  function rsGenerator(degree) {
+    let poly = [1];
+    for (let i = 0; i < degree; i++) {
+      const next = new Array(poly.length + 1).fill(0);
+      const factor = EXP[i];
+      for (let j = 0; j < poly.length; j++) {
+        next[j] ^= poly[j];
+        next[j + 1] ^= gfMul(poly[j], factor);
+      }
+      poly = next;
+    }
+    return poly;
+  }
+
+  function rsEncode(data, ecCount) {
+    const gen = rsGenerator(ecCount);
+    const res = new Uint8Array(ecCount);
+    for (let i = 0; i < data.length; i++) {
+      const factor = data[i] ^ res[0];
+      for (let j = 0; j < ecCount - 1; j++) res[j] = res[j + 1] ^ gfMul(gen[j + 1], factor);
+      res[ecCount - 1] = gfMul(gen[ecCount], factor);
+    }
+    return res;
+  }
+
+  // [ecPerBlock, g1Blocks, g1Data, g2Blocks, g2Data] for EC Level M (Versions 1..15)
+  const RS_M = [
+    null,
+    [10, 1, 16, 0, 0],   // V1  total 16
+    [16, 1, 28, 0, 0],   // V2  total 28
+    [26, 1, 44, 0, 0],   // V3  total 44
+    [18, 2, 32, 0, 0],   // V4  total 64
+    [24, 2, 43, 0, 0],   // V5  total 86
+    [16, 4, 27, 0, 0],   // V6  total 108
+    [18, 4, 31, 0, 0],   // V7  total 124
+    [22, 2, 38, 2, 39],  // V8  total 154
+    [22, 3, 36, 2, 37],  // V9  total 182
+    [26, 4, 43, 1, 44],  // V10 total 216
+    [30, 1, 50, 4, 51],  // V11 total 254
+    [22, 6, 36, 2, 37],  // V12 total 290
+    [22, 8, 37, 1, 38],  // V13 total 334
+    [24, 4, 40, 5, 41],  // V14 total 365
+    [24, 5, 41, 5, 42],  // V15 total 415
+  ];
+
+  const ALIGN = [
+    null, [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34],
+    [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50], [6, 30, 54],
+    [6, 32, 58], [6, 34, 62], [6, 26, 46, 66], [6, 26, 48, 70],
+  ];
+
+  function bchFormat(ecBits, mask) {
+    // EC level M = 0b00
+    let data = (ecBits << 3) | mask;
+    let d = data << 10;
+    const g = 0b10100110111;
+    for (let i = 14; i >= 10; i--) {
+      if ((d >> i) & 1) d ^= g << (i - 10);
+    }
+    return ((data << 10) | d) ^ 0b101010000010010;
+  }
+
+  function bchVersion(ver) {
+    let d = ver << 12;
+    const g = 0b1111100100101;
+    for (let i = 17; i >= 12; i--) {
+      if ((d >> i) & 1) d ^= g << (i - 12);
+    }
+    return (ver << 12) | d;
+  }
+
+  function chooseVersion(byteLen) {
+    for (let v = 1; v < RS_M.length; v++) {
+      const [, b1, d1, b2, d2] = RS_M[v];
+      const total = b1 * d1 + b2 * d2;
+      const countBits = v <= 9 ? 8 : 16;
+      const maxBytes = Math.floor((total * 8 - 4 - countBits) / 8);
+      if (byteLen <= maxBytes) return v;
+    }
+    throw new Error(`Payload too large for single QR frame (${byteLen} bytes)`);
+  }
+
+  function encodeDataCodewords(bytes, version) {
+    const [, b1, d1, b2, d2] = RS_M[version];
+    const total = b1 * d1 + b2 * d2;
+    const bits = [];
+    const push = (val, len) => {
+      for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1);
+    };
+    push(0b0100, 4); // Byte mode
+    push(bytes.length, version <= 9 ? 8 : 16);
+    for (const b of bytes) push(b, 8);
+    const maxBits = total * 8;
+    const term = Math.min(4, maxBits - bits.length);
+    for (let i = 0; i < term; i++) bits.push(0);
+    while (bits.length % 8 !== 0) bits.push(0);
+    const out = [];
+    for (let i = 0; i < bits.length; i += 8) {
+      let byte = 0;
+      for (let j = 0; j < 8; j++) byte = (byte << 1) | bits[i + j];
+      out.push(byte);
+    }
+    const pads = [0xec, 0x11];
+    for (let i = 0; out.length < total; i++) out.push(pads[i & 1]);
+    return out;
+  }
+
+  function buildCodewords(bytes, version) {
+    const [ecLen, b1, d1, b2, d2] = RS_M[version];
+    const raw = encodeDataCodewords(bytes, version);
+    const dataBlocks = [];
+    const ecBlocks = [];
+    let offset = 0;
+    for (let i = 0; i < b1; i++) {
+      const blk = raw.slice(offset, offset + d1);
+      offset += d1;
+      dataBlocks.push(blk);
+      ecBlocks.push(rsEncode(blk, ecLen));
+    }
+    for (let i = 0; i < b2; i++) {
+      const blk = raw.slice(offset, offset + d2);
+      offset += d2;
+      dataBlocks.push(blk);
+      ecBlocks.push(rsEncode(blk, ecLen));
+    }
+    const out = [];
+    const maxData = Math.max(d1, d2);
+    for (let i = 0; i < maxData; i++) {
+      for (const blk of dataBlocks) if (i < blk.length) out.push(blk[i]);
+    }
+    for (let i = 0; i < ecLen; i++) {
+      for (const blk of ecBlocks) out.push(blk[i]);
+    }
+    return out;
+  }
+
+  function makeBaseMatrix(version) {
+    const size = version * 4 + 17;
+    const mat = Array.from({ length: size }, () => new Int8Array(size).fill(-1));
+    const isFunc = Array.from({ length: size }, () => new Uint8Array(size));
+
+    const setFunc = (r, c, val) => {
+      mat[r][c] = val ? 1 : 0;
+      isFunc[r][c] = 1;
+    };
+
+    const drawFinder = (r0, c0) => {
+      for (let dr = -1; dr <= 7; dr++) {
+        for (let dc = -1; dc <= 7; dc++) {
+          const r = r0 + dr, c = c0 + dc;
+          if (r < 0 || r >= size || c < 0 || c >= size) continue;
+          const on = (dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6) &&
+            (dr === 0 || dr === 6 || dc === 0 || dc === 6 || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4));
+          setFunc(r, c, on);
+        }
+      }
+    };
+    drawFinder(0, 0);
+    drawFinder(0, size - 7);
+    drawFinder(size - 7, 0);
+
+    for (let i = 8; i < size - 8; i++) {
+      setFunc(6, i, (i & 1) === 0);
+      setFunc(i, 6, (i & 1) === 0);
+    }
+
+    const pos = ALIGN[version];
+    for (const ar of pos) {
+      for (const ac of pos) {
+        if ((ar === 6 && ac === 6) || (ar === 6 && ac === size - 7) || (ar === size - 7 && ac === 6)) continue;
+        for (let dr = -2; dr <= 2; dr++) {
+          for (let dc = -2; dc <= 2; dc++) {
+            const on = Math.max(Math.abs(dr), Math.abs(dc)) !== 1;
+            setFunc(ar + dr, ac + dc, on);
+          }
+        }
+      }
+    }
+
+    // Reserve format info + dark module
+    for (let i = 0; i < 9; i++) {
+      if (!isFunc[8][i]) isFunc[8][i] = 1;
+      if (!isFunc[i][8]) isFunc[i][8] = 1;
+    }
+    for (let i = 0; i < 8; i++) {
+      isFunc[8][size - 1 - i] = 1;
+      isFunc[size - 1 - i][8] = 1;
+    }
+    setFunc(size - 8, 8, 1);
+
+    // Reserve version info (V7+)
+    if (version >= 7) {
+      const vb = bchVersion(version);
+      for (let i = 0; i < 18; i++) {
+        const bit = (vb >> i) & 1;
+        const a = Math.floor(i / 3);
+        const b = size - 11 + (i % 3);
+        setFunc(a, b, bit);
+        setFunc(b, a, bit);
+      }
+    }
+
+    return { size, mat, isFunc };
+  }
+
+  function applyFormat(mat, size, mask) {
+    const fmt = bchFormat(0b00, mask); // EC level M = 00
+    for (let i = 0; i <= 5; i++) mat[8][i] = (fmt >> (14 - i)) & 1;
+    mat[8][7] = (fmt >> 8) & 1;
+    mat[8][8] = (fmt >> 7) & 1;
+    mat[7][8] = (fmt >> 6) & 1;
+    for (let i = 9; i < 15; i++) mat[14 - i][8] = (fmt >> (14 - i)) & 1;
+
+    for (let i = 0; i < 8; i++) mat[8][size - 1 - i] = (fmt >> i) & 1;
+    for (let i = 0; i < 7; i++) mat[size - 1 - i][8] = (fmt >> (14 - i)) & 1;
+  }
+
+  const maskFn = [
+    (r, c) => ((r + c) & 1) === 0,
+    (r, c) => (r & 1) === 0,
+    (r, c) => c % 3 === 0,
+    (r, c) => (r + c) % 3 === 0,
+    (r, c) => ((Math.floor(r / 2) + Math.floor(c / 3)) & 1) === 0,
+    (r, c) => ((r * c) % 2) + ((r * c) % 3) === 0,
+    (r, c) => ((((r * c) % 2) + ((r * c) % 3)) & 1) === 0,
+    (r, c) => ((((r + c) % 2) + ((r * c) % 3)) & 1) === 0,
+  ];
+
+  function penalty(mat, size) {
+    let score = 0;
+    // Rule 1: runs >= 5
+    for (let r = 0; r < size; r++) {
+      let run = 1;
+      for (let c = 1; c < size; c++) {
+        if (mat[r][c] === mat[r][c - 1]) {
+          run++;
+          if (run === 5) score += 3;
+          else if (run > 5) score += 1;
+        } else run = 1;
+      }
+    }
+    for (let c = 0; c < size; c++) {
+      let run = 1;
+      for (let r = 1; r < size; r++) {
+        if (mat[r][c] === mat[r - 1][c]) {
+          run++;
+          if (run === 5) score += 3;
+          else if (run > 5) score += 1;
+        } else run = 1;
+      }
+    }
+    // Rule 2: 2x2 blocks
+    for (let r = 0; r < size - 1; r++) {
+      for (let c = 0; c < size - 1; c++) {
+        const v = mat[r][c];
+        if (v === mat[r][c + 1] && v === mat[r + 1][c] && v === mat[r + 1][c + 1]) score += 3;
+      }
+    }
+    // Rule 4: dark ratio
+    let dark = 0;
+    for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) if (mat[r][c]) dark++;
+    const pct = Math.abs(Math.floor((dark * 100) / (size * size)) - 50);
+    score += Math.floor(pct / 5) * 10;
+    return score;
+  }
+
+  function encode(text) {
+    const bytes = new TextEncoder().encode(text);
+    const version = chooseVersion(bytes.length);
+    const codewords = buildCodewords(bytes, version);
+    const { size, mat: base, isFunc } = makeBaseMatrix(version);
+
+    // Place data bits in zigzag
+    let bitIdx = 0;
+    const totalBits = codewords.length * 8;
+    let upward = true;
+    for (let col = size - 1; col > 0; col -= 2) {
+      if (col === 6) col--;
+      for (let step = 0; step < size; step++) {
+        const r = upward ? size - 1 - step : step;
+        for (let dx = 0; dx < 2; dx++) {
+          const c = col - dx;
+          if (isFunc[r][c]) continue;
+          let bit = 0;
+          if (bitIdx < totalBits) {
+            bit = (codewords[bitIdx >> 3] >> (7 - (bitIdx & 7))) & 1;
+            bitIdx++;
+          }
+          base[r][c] = bit;
+        }
+      }
+      upward = !upward;
+    }
+
+    let bestMask = 0, bestScore = Infinity, bestMat = null;
+    for (let m = 0; m < 8; m++) {
+      const mat = base.map(row => new Int8Array(row));
+      const fn = maskFn[m];
+      for (let r = 0; r < size; r++) {
+        for (let c = 0; c < size; c++) {
+          if (!isFunc[r][c] && fn(r, c)) mat[r][c] ^= 1;
+        }
+      }
+      applyFormat(mat, size, m);
+      const s = penalty(mat, size);
+      if (s < bestScore) { bestScore = s; bestMask = m; bestMat = mat; }
+    }
+    return { size, version, mask: bestMask, modules: bestMat };
+  }
+
+  return { encode };
+})();
+
+/* =========================================================
+ * Protocol: QRT|<id>|<index>/<total>|<base64_chunk>
+ * ========================================================= */
+function utf8ToBase64(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function makeFrames(text, chunkLen) {
+  const b64 = utf8ToBase64(text);
+  const id = Math.floor(Math.random() * 0xffff).toString(16).padStart(4, "0");
+  const total = Math.max(1, Math.ceil(b64.length / chunkLen));
+  const frames = [];
+  for (let i = 0; i < total; i++) {
+    const chunk = b64.slice(i * chunkLen, (i + 1) * chunkLen);
+    frames.push(`QRT|${id}|${i + 1}/${total}|${chunk}`);
+  }
+  return { id, total, b64Len: b64.length, frames };
+}
+
+/* =========================================================
+ * UI & Animation Loop
+ * ========================================================= */
+const inputEl = document.getElementById("input");
+const sendBtn = document.getElementById("sendBtn");
+const historyEl = document.getElementById("history");
+const canvas = document.getElementById("qrCanvas");
+const ctx = canvas.getContext("2d");
+const statusEl = document.getElementById("status");
+const progressFill = document.getElementById("progressFill");
+const fpsEl = document.getElementById("fps");
+const fpsVal = document.getElementById("fpsVal");
+const chunkEl = document.getElementById("chunkSize");
+const chunkVal = document.getElementById("chunkVal");
+const prevBtn = document.getElementById("prevBtn");
+const toggleBtn = document.getElementById("toggleBtn");
+const nextBtn = document.getElementById("nextBtn");
+
+let currentFrames = [];
+let currentQRs = [];
+let frameIdx = 0;
+let playing = true;
+let timer = null;
+let activeMsgEl = null;
+let currentText = "";
+
+function drawQR(qr) {
+  const quiet = 2;
+  const total = qr.size + quiet * 2;
+  const px = Math.floor(340 / total);
+  const drawSize = total * px;
+  canvas.width = drawSize;
+  canvas.height = drawSize;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, drawSize, drawSize);
+  ctx.fillStyle = "#000000";
+  for (let r = 0; r < qr.size; r++) {
+    for (let c = 0; c < qr.size; c++) {
+      if (qr.modules[r][c]) {
+        ctx.fillRect((c + quiet) * px, (r + quiet) * px, px, px);
+      }
+    }
+  }
+}
+
+function renderFrame() {
+  if (!currentQRs.length) return;
+  const qr = currentQRs[frameIdx];
+  drawQR(qr);
+  const total = currentQRs.length;
+  progressFill.style.width = `${((frameIdx + 1) / total) * 100}%`;
+  statusEl.innerHTML = total === 1
+    ? `단일 QR · <strong>V${qr.version}</strong> (${qr.size}×${qr.size})`
+    : `프레임 <strong>${frameIdx + 1} / ${total}</strong> · V${qr.version} (${playing ? "재생 중" : "일시정지"})`;
+}
+
+function startLoop() {
+  if (timer) clearInterval(timer);
+  timer = null;
+  if (!playing || currentQRs.length <= 1) return;
+  const interval = Math.round(1000 / Number(fpsEl.value));
+  timer = setInterval(() => {
+    frameIdx = (frameIdx + 1) % currentQRs.length;
+    renderFrame();
+  }, interval);
+}
+
+function showText(text) {
+  currentText = text;
+  const chunkLen = Number(chunkEl.value);
+  const { frames } = makeFrames(text, chunkLen);
+  currentFrames = frames;
+  currentQRs = frames.map(f => QR.encode(f));
+  frameIdx = 0;
+  playing = true;
+  toggleBtn.textContent = "일시정지";
+  renderFrame();
+  startLoop();
+  return frames.length;
+}
+
+function sendMessage() {
+  const text = inputEl.value.trim();
+  if (!text) return;
+  const empty = historyEl.querySelector(".empty");
+  if (empty) empty.remove();
+
+  const totalFrames = showText(text);
+  const time = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+  const bubble = document.createElement("div");
+  bubble.className = "msg";
+  const body = document.createElement("div");
+  body.textContent = text;
+  const meta = document.createElement("div");
+  meta.className = "msg-meta";
+  meta.innerHTML = `<span>${time}</span><span>${text.length}자 · ${totalFrames} QR</span>`;
+  bubble.append(body, meta);
+
+  bubble.addEventListener("click", () => {
+    if (activeMsgEl) activeMsgEl.classList.remove("active");
+    bubble.classList.add("active");
+    activeMsgEl = bubble;
+    showText(text);
+  });
+
+  if (activeMsgEl) activeMsgEl.classList.remove("active");
+  bubble.classList.add("active");
+  activeMsgEl = bubble;
+
+  historyEl.appendChild(bubble);
+  historyEl.scrollTop = historyEl.scrollHeight;
+  inputEl.value = "";
+  inputEl.focus();
+}
+
+sendBtn.addEventListener("click", sendMessage);
+inputEl.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    sendMessage();
+  }
+});
+
+fpsEl.addEventListener("input", () => {
+  fpsVal.textContent = fpsEl.value;
+  startLoop();
+});
+
+chunkEl.addEventListener("input", () => {
+  chunkVal.textContent = chunkEl.value;
+  if (currentText) showText(currentText);
+});
+
+toggleBtn.addEventListener("click", () => {
+  playing = !playing;
+  toggleBtn.textContent = playing ? "일시정지" : "재생";
+  renderFrame();
+  startLoop();
+});
+
+prevBtn.addEventListener("click", () => {
+  if (!currentQRs.length) return;
+  playing = false;
+  toggleBtn.textContent = "재생";
+  frameIdx = (frameIdx - 1 + currentQRs.length) % currentQRs.length;
+  renderFrame();
+  startLoop();
+});
+
+nextBtn.addEventListener("click", () => {
+  if (!currentQRs.length) return;
+  playing = false;
+  toggleBtn.textContent = "재생";
+  frameIdx = (frameIdx + 1) % currentQRs.length;
+  renderFrame();
+  startLoop();
+});
+
+// Blank white canvas placeholder
+ctx.fillStyle = "#ffffff";
+ctx.fillRect(0, 0, canvas.width, canvas.height);
+inputEl.focus();
+</script>
+</body>
+</html>
