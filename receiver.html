@@ -91,7 +91,13 @@
     font: inherit;
     font-size: 13px;
   }
-  textarea { min-height: 90px; resize: vertical; }
+  textarea {
+    min-height: 110px;
+    resize: vertical;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    tab-size: 4;
+    white-space: pre-wrap;
+  }
   .row { display: flex; gap: 8px; align-items: center; }
   button {
     flex: 1;
@@ -228,11 +234,42 @@ function setLog(msg, cls = "") {
   tgLog.className = `log ${cls}`;
 }
 
-function base64ToUtf8(b64) {
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32Hex(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return ((c ^ 0xffffffff) >>> 0).toString(16).padStart(8, "0");
+}
+
+function base64ToBytes(b64) {
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new TextDecoder().decode(bytes);
+  return bytes;
+}
+
+function splitTelegramText(text, limit = 4000) {
+  if (text.length <= limit) return [text];
+  const parts = [];
+  let rest = text;
+  while (rest.length > limit) {
+    let cut = rest.lastIndexOf("\n", limit);
+    if (cut <= 0) cut = limit;
+    else cut += 1;
+    parts.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+  }
+  if (rest.length) parts.push(rest);
+  return parts;
 }
 
 function resetBuffer() {
@@ -252,16 +289,22 @@ async function sendToTelegram(text) {
     return;
   }
   if (!text) return;
-  setLog("텔레그램 전송 중...");
+  const parts = splitTelegramText(text, 4000);
+  setLog(parts.length > 1 ? `텔레그램 전송 중 (1/${parts.length})...` : "텔레그램 전송 중...");
   try {
-    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, text }),
-    });
-    const data = await res.json();
-    if (!data.ok) throw new Error(data.description || "전송 실패");
-    setLog(`전송 완료 (${new Date().toLocaleTimeString("ko-KR")})`, "ok");
+    for (let i = 0; i < parts.length; i++) {
+      if (parts.length > 1) setLog(`텔레그램 전송 중 (${i + 1}/${parts.length})...`);
+      // parse_mode를 지정하지 않아 <, >, &, *, _, ` 등 개발 코드 문자가 깨지지 않는다.
+      const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id: chatId, text: parts[i] }),
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.description || "전송 실패");
+    }
+    const label = parts.length > 1 ? `전송 완료 (${parts.length}분할 · ` : "전송 완료 (";
+    setLog(`${label}${new Date().toLocaleTimeString("ko-KR")})`, "ok");
   } catch (err) {
     setLog(`전송 오류: ${err.message}`, "err");
   }
@@ -269,8 +312,16 @@ async function sendToTelegram(text) {
 
 function handleQR(raw) {
   if (!raw) return;
-  // Protocol: QRT|<id>|<index>/<total>|<base64_chunk>
-  const m = raw.match(/^QRT\|([0-9a-f]+)\|(\d+)\/(\d+)\|(.*)$/s);
+  // Support both new 5-part (with CRC32) and legacy 4-part protocols:
+  //   QRT|<id>|<index>/<total>|<crc32_8hex>|<base64_chunk>
+  //   QRT|<id>|<index>/<total>|<base64_chunk>
+  let m = raw.match(/^QRT\|([0-9a-f]+)\|(\d+)\/(\d+)\|([0-9a-f]{8})\|(.*)$/s);
+  let expectedCrc = null;
+  if (m) {
+    expectedCrc = m[4];
+  } else {
+    m = raw.match(/^QRT\|([0-9a-f]+)\|(\d+)\/(\d+)\|(.*)$/s);
+  }
   if (!m) {
     // Plain QR fallback
     if (outputEl.value !== raw) {
@@ -282,9 +333,10 @@ function handleQR(raw) {
     return;
   }
 
-  const [, id, idxStr, totalStr, payload] = m;
-  const idx = Number(idxStr);
-  const total = Number(totalStr);
+  const id = m[1];
+  const idx = Number(m[2]);
+  const total = Number(m[3]);
+  const payload = expectedCrc ? m[5] : m[4];
 
   if (id === lastCompletedId) return;
 
@@ -305,13 +357,22 @@ function handleQR(raw) {
     let joined = "";
     for (let i = 1; i <= expectedTotal; i++) joined += chunks.get(i) || "";
     try {
-      const decoded = base64ToUtf8(joined);
+      const bytes = base64ToBytes(joined);
+      if (expectedCrc && crc32Hex(bytes) !== expectedCrc) {
+        resetBuffer();
+        scanStatus.textContent = "CRC 오류: 데이터가 손상되어 다시 스캔합니다.";
+        return;
+      }
+      const decoded = new TextDecoder().decode(bytes);
       lastCompletedId = id;
       outputEl.value = decoded;
-      scanStatus.textContent = `수신 완료 (${decoded.length}자)`;
+      const lines = decoded.split("\n").length;
+      const crcBadge = expectedCrc ? " · CRC OK" : "";
+      scanStatus.textContent = `수신 완료 (${lines}줄 · ${bytes.length}B${crcBadge})`;
       if (navigator.vibrate) navigator.vibrate([60, 40, 60]);
       if (autoSendEl.checked) sendToTelegram(decoded);
     } catch (e) {
+      resetBuffer();
       scanStatus.textContent = "디코딩 오류: 다시 스캔하세요.";
     }
   }
