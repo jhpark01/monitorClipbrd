@@ -78,7 +78,9 @@
     transition: border-color .15s;
     white-space: pre-wrap;
     word-break: break-word;
-    font-size: 14px;
+    tab-size: 4;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Malgun Gothic", monospace;
+    font-size: 13px;
     line-height: 1.45;
   }
   .msg.active { border-color: var(--accent); }
@@ -108,8 +110,9 @@
     border: 1px solid var(--border);
     background: var(--bg);
     color: var(--text);
-    font: inherit;
-    font-size: 14px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Malgun Gothic", monospace;
+    font-size: 13px;
+    tab-size: 4;
     line-height: 1.45;
     outline: none;
   }
@@ -576,25 +579,43 @@ const QR = (() => {
 })();
 
 /* =========================================================
- * Protocol: QRT|<id>|<index>/<total>|<base64_chunk>
+ * Protocol: QRT|<id>|<index>/<total>|<crc32_8hex>|<base64_chunk>
+ * (CRC32 verifies the full UTF-8 byte sequence is 100% lossless)
  * ========================================================= */
-function utf8ToBase64(str) {
-  const bytes = new TextEncoder().encode(str);
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32Hex(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return ((c ^ 0xffffffff) >>> 0).toString(16).padStart(8, "0");
+}
+
+function bytesToBase64(bytes) {
   let bin = "";
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
   return btoa(bin);
 }
 
 function makeFrames(text, chunkLen) {
-  const b64 = utf8ToBase64(text);
+  const bytes = new TextEncoder().encode(text);
+  const crc = crc32Hex(bytes);
+  const b64 = bytesToBase64(bytes);
   const id = Math.floor(Math.random() * 0xffff).toString(16).padStart(4, "0");
   const total = Math.max(1, Math.ceil(b64.length / chunkLen));
   const frames = [];
   for (let i = 0; i < total; i++) {
     const chunk = b64.slice(i * chunkLen, (i + 1) * chunkLen);
-    frames.push(`QRT|${id}|${i + 1}/${total}|${chunk}`);
+    frames.push(`QRT|${id}|${i + 1}/${total}|${crc}|${chunk}`);
   }
-  return { id, total, b64Len: b64.length, frames };
+  return { id, total, crc, byteLen: bytes.length, b64Len: b64.length, frames };
 }
 
 /* =========================================================
@@ -679,12 +700,15 @@ function showText(text) {
 }
 
 function sendMessage() {
-  const text = inputEl.value.trim();
-  if (!text) return;
+  // 개발용 코드의 선행 들여쓰기/탭/공백을 보존하기 위해 trim()하지 않는다.
+  const text = inputEl.value;
+  if (!text.length || !text.trim()) return;
   const empty = historyEl.querySelector(".empty");
   if (empty) empty.remove();
 
   const totalFrames = showText(text);
+  const byteLen = new TextEncoder().encode(text).length;
+  const lines = text.split("\n").length;
   const time = new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
   const bubble = document.createElement("div");
@@ -693,7 +717,7 @@ function sendMessage() {
   body.textContent = text;
   const meta = document.createElement("div");
   meta.className = "msg-meta";
-  meta.innerHTML = `<span>${time}</span><span>${text.length}자 · ${totalFrames} QR</span>`;
+  meta.innerHTML = `<span>${time}</span><span>${lines}줄 · ${byteLen}B · ${totalFrames} QR</span>`;
   bubble.append(body, meta);
 
   bubble.addEventListener("click", () => {
